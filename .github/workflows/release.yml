@@ -1,0 +1,78 @@
+name: Google release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  release:
+    if: github.repository == 'brocrew/brocrew-plugin-google' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    env:
+      BROCREW_PLUGIN_SOURCE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.3'
+      - run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix plugins/google --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test -- plugins/google/test
+      - name: Put the Google client in the source
+        env:
+          GOOGLE_OAUTH_CLIENT: ${{ secrets.GOOGLE_OAUTH_CLIENT }}
+        run: |
+          jq -e '{clientId: .installed.client_id, clientSecret: .installed.client_secret}' <<<"$GOOGLE_OAUTH_CLIENT" > plugins/google/oauth-client.json
+      - run: npm run build -- artifact
+      - run: npm test -- release-test
+        env:
+          BROCREW_GOOGLE_TEST_ARTIFACT: ${{ github.workspace }}/artifact
+          BROCREW_GOOGLE_REQUIRE_CLIENT: '1'
+      - name: Attach verified archives to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: brocrew/brocrew-plugin-google
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          test "$TAG" = "v$(node -p "require('./plugins/google/manifest-template.json').version")"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "$TAG" --notes 'Google plugin for BroCrew'
+          gh release upload "$TAG" artifact/google-darwin-arm64.tar.gz artifact/plugin-list-entry.json
+  build-only:
+    if: github.repository == 'brocrew/brocrew-plugin-google' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      BROCREW_PLUGIN_SOURCE_COMMIT: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22.23.3'
+      - run: npm ci --legacy-peer-deps --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix plugins/google --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - run: npm test -- plugins/google/test
+      - run: npm run build -- artifact
+      - run: npm test -- release-test
+        env:
+          BROCREW_GOOGLE_TEST_ARTIFACT: ${{ github.workspace }}/artifact
+      - uses: actions/upload-artifact@v4
+        with:
+          name: google-build-only-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 14
