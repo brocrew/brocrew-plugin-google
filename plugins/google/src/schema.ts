@@ -1,6 +1,11 @@
 import { argsValidator } from '../../shared/argument-validation.js'
-import { numberProperty, stringProperty } from '../../shared/schema-property.js'
-import type { NumberProperty, StringProperty } from '../../shared/schema-property.js'
+import { numberArgError, stringArgError } from '../../shared/scalar-arguments.js'
+import { numberProperty, objectSchema, stringProperty } from '../../shared/schema-property.js'
+import type {
+  NumberProperty,
+  StringProperty,
+  ToolSpec as SharedToolSpec,
+} from '../../shared/schema-property.js'
 import { PublicToolError, fileFieldsMeta } from '../../shared/tool-dispatch.js'
 import type { ToolDefinition } from '../../shared/tool-dispatch.js'
 
@@ -14,14 +19,7 @@ type ListProp = {
 type BooleanProp = { type: 'boolean'; description: string }
 export type Prop = StringProp | NumberProperty | ListProp | BooleanProp
 
-export interface ToolSpec {
-  name: string
-  description: string
-  props: Record<string, Prop>
-  required?: readonly string[]
-  /** The arguments that name files the tool takes. */
-  files?: readonly string[]
-}
+export type ToolSpec = SharedToolSpec<Prop>
 
 function propertyOf(p: Prop): Record<string, unknown> {
   if (p.type === 'string') return stringProperty(p, true)
@@ -39,14 +37,10 @@ export function definitionOf(spec: ToolSpec): ToolDefinition {
   return {
     name: spec.name,
     description: spec.description,
-    inputSchema: {
-      type: 'object',
-      properties: Object.fromEntries(
-        Object.entries(spec.props).map(([k, p]) => [k, propertyOf(p)]),
-      ),
-      ...(spec.required?.length ? { required: [...spec.required] } : {}),
-      additionalProperties: false,
-    },
+    inputSchema: objectSchema(
+      Object.fromEntries(Object.entries(spec.props).map(([k, p]) => [k, propertyOf(p)])),
+      spec.required,
+    ),
     ...fileFieldsMeta(spec.files),
   }
 }
@@ -62,18 +56,28 @@ const validate = argsValidator<Prop>((key, p, v) => {
         ? null
         : `"${key}" must be a list of at most ${p.maxItems} strings`
     case 'number':
-      if (typeof v !== 'number' || !Number.isFinite(v) || (p.integer && !Number.isInteger(v)))
-        return `"${key}" must be ${p.integer ? 'a whole number' : 'a number'}`
-      if (p.min !== undefined && v < p.min) return `"${key}" must be at least ${p.min}`
-      return p.max !== undefined && v > p.max ? `"${key}" must be at most ${p.max}` : null
-    case 'string':
-      if (typeof v !== 'string') return `"${key}" must be a string`
-      if (p.minLength !== undefined && v.length < p.minLength)
-        return `"${key}" must be at least ${p.minLength} characters`
-      if (p.maxLength !== undefined && v.length > p.maxLength)
-        return `"${key}" must be at most ${p.maxLength} characters`
+      return numberArgError(
+        key,
+        {
+          get type() {
+            return p.integer ? 'integer' : 'number'
+          },
+          get minimum() {
+            return p.min
+          },
+          get maximum() {
+            return p.max
+          },
+        },
+        v,
+        () => (p.integer ? 'a whole number' : 'a number'),
+      )
+    case 'string': {
+      const error = stringArgError(key, p, v, { minimumFirst: true })
+      if (error !== null || typeof v !== 'string') return error
       if (p.enum && !p.enum.includes(v)) return `"${key}" must be one of: ${p.enum.join(', ')}`
       return p.pattern && !p.pattern.test(v) ? `"${key}" has the wrong format` : null
+    }
   }
 })
 
